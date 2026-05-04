@@ -1,6 +1,6 @@
 [!["Buy Me A Coffee"](docs/coffee.png)](https://ko-fi.com/lowlevel1989)
 
-If you'd like to see updates and active support for this port continue as quickly as possible, consider supporting the project — you can buy me a coffee ☕ to help keep things running!
+☕ Your support helps me keep creating, researching, and sharing with the community.
 
 ---
 
