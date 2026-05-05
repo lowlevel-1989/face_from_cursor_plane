@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Face From Cursor Plane (Safe)",
     "author": "Vinicio Valbuena (lowlevel.1989)",
-    "version": (1, 3),
+    "version": (1, 4),
     "blender": (4, 0, 0),
     "category": "Mesh",
 }
@@ -29,10 +29,17 @@ class MESH_OT_face_from_cursor(Operator):
         self.mouse_pos = (event.mouse_region_x, event.mouse_region_y)
         self.selected_verts = [] 
         self.hovered_vert = None 
+        
+        self.quad_preview_mode = False
+        self.preview_quad_coords = []
+        self.preview_auto_fill_indices = []
+        self.use_existing_hover_vert = False
 
         self._handle = bpy.types.SpaceView3D.draw_handler_add(
             self.draw_callback, (context,), 'WINDOW', 'POST_PIXEL'
         )
+
+        bpy.ops.ed.undo_push(message="Start Dynamic Face Builder")
 
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
@@ -40,13 +47,59 @@ class MESH_OT_face_from_cursor(Operator):
     def modal(self, context, event):
         context.area.tag_redraw()
 
+        if event.type == 'Z' and event.value == 'PRESS' and (event.ctrl or event.oskey):
+            if event.shift:
+                bpy.ops.ed.redo()
+            else:
+                bpy.ops.ed.undo()
+            
+            self.selected_verts.clear()
+            self.hovered_vert = None
+            self.quad_preview_mode = False
+            self.preview_quad_coords.clear()
+            self.preview_auto_fill_indices.clear()
+            
+            self.update_preview(context)
+            return {'RUNNING_MODAL'}
+
         if event.type == 'MOUSEMOVE':
             self.mouse_pos = (event.mouse_region_x, event.mouse_region_y)
             self.update_preview(context)
             return {'RUNNING_MODAL'}
 
         elif event.type == 'LEFTMOUSE' and event.value == 'PRESS':
+            if self.quad_preview_mode:
+                new_vert_idx = None
+                
+                if self.preview_auto_fill_indices:
+                    self.create_face_from_indices(context, self.preview_auto_fill_indices)
+                    new_vert_idx = self.hovered_vert
+                else:
+                    new_vert_idx = self.create_view_aligned_quad(context)
+                
+                self.selected_verts.clear()
+                if new_vert_idx is not None:
+                    self.selected_verts.append(new_vert_idx)
+                
+                self.quad_preview_mode = True
+                self.preview_quad_coords.clear()
+                self.preview_auto_fill_indices.clear()
+                
+                self.update_preview(context)
+                return {'RUNNING_MODAL'}
+
             if self.hovered_vert is not None:
+                if self.selected_verts and self.hovered_vert == self.selected_verts[-1]:
+                    
+                    if len(self.selected_verts) == 2:
+                        if self.create_edge(context, self.selected_verts[0], self.selected_verts[1]):
+                            self.selected_verts.clear()
+                            return {'RUNNING_MODAL'}
+
+                    self.quad_preview_mode = True
+                    self.update_preview(context)
+                    return {'RUNNING_MODAL'}
+
                 if len(self.selected_verts) >= 3 and self.hovered_vert == self.selected_verts[0]:
                     self.create_face(context)
                     self.selected_verts.clear()
@@ -57,8 +110,13 @@ class MESH_OT_face_from_cursor(Operator):
             return {'RUNNING_MODAL'}
 
         elif event.type == 'RIGHTMOUSE' and event.value == 'PRESS':
+            if self.quad_preview_mode:
+                self.quad_preview_mode = False
+                self.preview_quad_coords.clear()
+                self.preview_auto_fill_indices.clear()
+                return {'RUNNING_MODAL'}
+
             if self.hovered_vert is not None:
-                # Prioridad 1: Borrar Cara o Edge si hay selección previa
                 if self.selected_verts:
                     if self.hovered_vert == self.selected_verts[0] and len(self.selected_verts) >= 3:
                         if self.delete_face(context):
@@ -70,7 +128,6 @@ class MESH_OT_face_from_cursor(Operator):
                             self.selected_verts.clear()
                             return {'RUNNING_MODAL'}
 
-                # Prioridad 2: Borrar el vértice físico
                 self.delete_vertex(context, self.hovered_vert)
                 if self.hovered_vert in self.selected_verts:
                     self.selected_verts.remove(self.hovered_vert)
@@ -86,16 +143,43 @@ class MESH_OT_face_from_cursor(Operator):
 
         return {'RUNNING_MODAL'}
 
-    def delete_vertex(self, context, v_idx):
-        """Elimina el vértice del mesh"""
+    def create_edge(self, context, v1_idx, v2_idx):
         obj = context.edit_object
         bm = bmesh.from_edit_mesh(obj.data)
         bm.verts.ensure_lookup_table()
+        try:
+            v1 = bm.verts[v1_idx]
+            v2 = bm.verts[v2_idx]
+            
+            existing_edge = bm.edges.get((v1, v2))
+            if existing_edge is None:
+                bm.edges.new((v1, v2))
+                bmesh.update_edit_mesh(obj.data)
+                bpy.ops.ed.undo_push(message="Create Edge")
+                return True
+        except:
+            pass
+        return False
+
+    def delete_vertex(self, context, v_idx):
+        obj = context.edit_object
+        bm = bmesh.from_edit_mesh(obj.data)
+        bm.verts.ensure_lookup_table()
+        
         if v_idx < len(bm.verts):
             v = bm.verts[v_idx]
-            bm.verts.remove(v)
+            try:
+                bmesh.ops.dissolve_verts(bm, verts=[v])
+                if v.is_valid:
+                    bm.verts.remove(v)
+            except Exception:
+                if v.is_valid:
+                    bm.verts.remove(v)
+            
             bmesh.update_edit_mesh(obj.data)
+            bpy.ops.ed.undo_push(message="Delete Vertex")
             return True
+            
         return False
 
     def delete_edge(self, context, v1_idx, v2_idx):
@@ -108,6 +192,7 @@ class MESH_OT_face_from_cursor(Operator):
             if edge:
                 bm.edges.remove(edge)
                 bmesh.update_edit_mesh(obj.data)
+                bpy.ops.ed.undo_push(message="Delete Edge")
                 return True
         except: pass
         return False
@@ -118,6 +203,32 @@ class MESH_OT_face_from_cursor(Operator):
         context.space_data.overlay.show_face_orientation = self.original_face_orientation
         context.area.tag_redraw()
 
+    def get_fill_loop(self, bm, v_start_idx, v_end_idx):
+        v_start = bm.verts[v_start_idx]
+        v_end = bm.verts[v_end_idx]
+
+        for e1 in v_start.link_edges:
+            v_a = e1.other_vert(v_start)
+            if v_a == v_end: continue
+            for e2 in v_a.link_edges:
+                v_b = e2.other_vert(v_a)
+                if v_b in (v_start, v_end): continue
+                for e3 in v_b.link_edges:
+                    if e3.other_vert(v_b) == v_end:
+                        verts_set = {v_start, v_a, v_b, v_end}
+                        if not any(set(f.verts) == verts_set for f in v_start.link_faces):
+                            return [v_start.index, v_a.index, v_b.index, v_end.index]
+
+        for e1 in v_start.link_edges:
+            v_a = e1.other_vert(v_start)
+            if v_a == v_end: continue
+            for e2 in v_a.link_edges:
+                if e2.other_vert(v_a) == v_end:
+                    verts_set = {v_start, v_a, v_end}
+                    if not any(set(f.verts) == verts_set for f in v_start.link_faces):
+                        return [v_start.index, v_a.index, v_end.index]
+        return []
+
     def update_preview(self, context):
         obj = context.edit_object
         bm = bmesh.from_edit_mesh(obj.data)
@@ -125,6 +236,7 @@ class MESH_OT_face_from_cursor(Operator):
         region = context.region
         rv3d = context.space_data.region_3d
         mouse = Vector(self.mouse_pos)
+        
         closest_dist = 60.0 
         self.hovered_vert = None
         for v in bm.verts:
@@ -135,6 +247,94 @@ class MESH_OT_face_from_cursor(Operator):
                 if dist < closest_dist:
                     closest_dist = dist
                     self.hovered_vert = v.index
+
+        self.preview_auto_fill_indices = []
+        self.preview_quad_coords = []
+        self.use_existing_hover_vert = False
+
+        if self.quad_preview_mode and self.selected_verts:
+            v0_idx = self.selected_verts[-1]
+            if v0_idx < len(bm.verts):
+                v0_co = obj.matrix_world @ bm.verts[v0_idx].co
+                
+                if self.hovered_vert is not None and self.hovered_vert != v0_idx:
+                    self.use_existing_hover_vert = True
+                    loop = self.get_fill_loop(bm, v0_idx, self.hovered_vert)
+                    if loop:
+                        self.preview_auto_fill_indices = loop
+                        return
+                    m_co = obj.matrix_world @ bm.verts[self.hovered_vert].co
+                else:
+                    self.use_existing_hover_vert = False
+                    m_co = view3d_utils.region_2d_to_location_3d(region, rv3d, mouse, v0_co)
+
+                if m_co:
+                    view_inv = rv3d.view_matrix.inverted().to_3x3()
+                    right = view_inv @ Vector((1, 0, 0))
+                    up = view_inv @ Vector((0, 1, 0))
+
+                    delta = m_co - v0_co
+                    x_dist = delta.dot(right)
+                    y_dist = delta.dot(up)
+
+                    p1 = v0_co
+                    p2 = v0_co + right * x_dist
+                    p3 = m_co 
+                    p4 = v0_co + up * y_dist
+
+                    self.preview_quad_coords = [p1, p2, p3, p4]
+
+    def create_face_from_indices(self, context, indices):
+        obj = context.edit_object
+        bm = bmesh.from_edit_mesh(obj.data)
+        bm.verts.ensure_lookup_table()
+        try:
+            verts = [bm.verts[i] for i in indices]
+            face = bm.faces.new(verts)
+            face.normal_update()
+            
+            rv3d = context.space_data.region_3d
+            view_dir = rv3d.view_matrix.inverted().to_3x3() @ Vector((0, 0, 1))
+            if face.normal.dot(view_dir) < 0: face.normal_flip()
+            
+            bmesh.update_edit_mesh(obj.data)
+            bpy.ops.ed.undo_push(message="Create Face")
+        except: pass
+
+    def create_view_aligned_quad(self, context):
+        if len(self.preview_quad_coords) != 4: return None
+        
+        obj = context.edit_object
+        bm = bmesh.from_edit_mesh(obj.data)
+        bm.verts.ensure_lookup_table()
+
+        matrix_world_inv = obj.matrix_world.inverted()
+        v0 = bm.verts[self.selected_verts[-1]]
+
+        v1 = bm.verts.new(matrix_world_inv @ self.preview_quad_coords[1])
+        
+        if self.use_existing_hover_vert and self.hovered_vert is not None:
+            v2 = bm.verts[self.hovered_vert]
+        else:
+            v2 = bm.verts.new(matrix_world_inv @ self.preview_quad_coords[2])
+            
+        v3 = bm.verts.new(matrix_world_inv @ self.preview_quad_coords[3])
+
+        try:
+            face = bm.faces.new((v0, v1, v2, v3))
+            face.normal_update()
+            
+            rv3d = context.space_data.region_3d
+            view_dir = rv3d.view_matrix.inverted().to_3x3() @ Vector((0, 0, 1))
+            if face.normal.dot(view_dir) < 0: face.normal_flip()
+            
+            bm.verts.index_update()
+            v2_idx = v2.index
+            
+            bmesh.update_edit_mesh(obj.data)
+            bpy.ops.ed.undo_push(message="Create Quad")
+            return v2_idx
+        except: return None
 
     def create_face(self, context):
         obj = context.edit_object
@@ -147,7 +347,9 @@ class MESH_OT_face_from_cursor(Operator):
             view_dir = rv3d.view_matrix.inverted().to_3x3() @ Vector((0, 0, 1))
             face.normal_update()
             if face.normal.dot(view_dir) < 0: face.normal_flip()
+            
             bmesh.update_edit_mesh(obj.data)
+            bpy.ops.ed.undo_push(message="Create Face")
         except: pass
 
     def delete_face(self, context):
@@ -159,7 +361,9 @@ class MESH_OT_face_from_cursor(Operator):
             if len(face.verts) == len(target_indices):
                 if set(v.index for v in face.verts) == target_indices:
                     bm.faces.remove(face)
+                    
                     bmesh.update_edit_mesh(obj.data)
+                    bpy.ops.ed.undo_push(message="Delete Face")
                     return True
         return False
 
@@ -181,13 +385,45 @@ class MESH_OT_face_from_cursor(Operator):
             shader.uniform_float("color", color)
             batch.draw(shader)
 
+        if self.quad_preview_mode:
+            if self.preview_auto_fill_indices:
+                preview_2d = []
+                for idx in self.preview_auto_fill_indices:
+                    co = obj.matrix_world @ bm.verts[idx].co
+                    co2d = view3d_utils.location_3d_to_region_2d(region, rv3d, co)
+                    if co2d: preview_2d.append(co2d)
+                
+                if len(preview_2d) == len(self.preview_auto_fill_indices):
+                    batch_tris = batch_for_shader(shader, 'TRI_FAN', {"pos": preview_2d})
+                    shader.bind()
+                    shader.uniform_float("color", (0.0, 1.0, 0.5, 0.3)) 
+                    batch_tris.draw(shader)
+
+                    line_points = preview_2d + [preview_2d[0]]
+                    batch_lines = batch_for_shader(shader, 'LINE_STRIP', {"pos": line_points})
+                    shader.uniform_float("color", (0.0, 1.0, 0.5, 0.8))
+                    batch_lines.draw(shader)
+
+            elif self.preview_quad_coords:
+                preview_2d = [view3d_utils.location_3d_to_region_2d(region, rv3d, co) for co in self.preview_quad_coords]
+                if all(preview_2d):
+                    batch_tris = batch_for_shader(shader, 'TRI_FAN', {"pos": preview_2d})
+                    shader.bind()
+                    shader.uniform_float("color", (0.2, 0.8, 1.0, 0.2))
+                    batch_tris.draw(shader)
+
+                    line_points = preview_2d + [preview_2d[0]]
+                    batch_lines = batch_for_shader(shader, 'LINE_STRIP', {"pos": line_points})
+                    shader.uniform_float("color", (0.2, 0.8, 1.0, 0.8))
+                    batch_lines.draw(shader)
+
         selected_coords = []
         for idx in self.selected_verts:
             if idx < len(bm.verts):
                 v_co2d = view3d_utils.location_3d_to_region_2d(region, rv3d, obj.matrix_world @ bm.verts[idx].co)
                 if v_co2d: selected_coords.append(v_co2d)
         
-        if selected_coords:
+        if selected_coords and not self.quad_preview_mode:
             line_points = list(selected_coords)
             if self.hovered_vert is not None and self.hovered_vert < len(bm.verts):
                 h_co = view3d_utils.location_3d_to_region_2d(region, rv3d, obj.matrix_world @ bm.verts[self.hovered_vert].co)

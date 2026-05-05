@@ -29,10 +29,14 @@ Once you activate the tool from the Toolbar in **Edit Mode**, use the following 
 
 | Action | Control | Description |
 | :--- | :--- | :--- |
-| **Select Vertex** | Left Click | Select a point to begin drawing or extend the selection. |
-| **Create Face** | Left Click (on 1st point) | Closing the loop by clicking the first point creates the face. |
+| **Select Vertex** | Left Click | Select an existing point to begin drawing or extend your selection chain. |
+| **Create Face** | Left Click (on 1st point) | Manually closing the loop by clicking the first point creates a face (N-gon or Tri). |
+| **Edge / Quad Mode** | Left Click (on last point) | **With 2 points:** Creates an edge. **With 1+ points:** Activates dynamic Quad or Auto-fill preview. |
+| **Confirm Quad/Fill** | Left Click (in preview) | Confirms the previewed face (blue for quads, green for auto-fill). |
+| **Undo / Redo** | Ctrl + Z / Ctrl + Shift + Z | Undo or redo geometric actions without exiting the tool. |
+| **Cancel Preview** | Right Click | Cancels the current Quad or Auto-fill preview mode. |
 | **Undo Selection** | Right Click (empty space) | Removes the last selected point from your current chain. |
-| **Delete Elements** | Right Click (hovering) | **Priority 1:** Deletes selected faces/edges. **Priority 2:** Physically deletes the hovered vertex. |
+| **Delete Elements** | Right Click (hovering) | **Priority 1:** Deletes selected faces/edges. **Priority 2:** Attempts to **dissolve** the hovered vertex; if not possible, physically deletes it. |
 | **Finish / Exit** | ESC or Enter | Exits the tool and saves your changes. |
 
 ---
