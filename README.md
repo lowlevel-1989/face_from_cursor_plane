@@ -41,7 +41,7 @@ Once you activate the tool from the Toolbar in **Edit Mode**, use the following 
 
 ---
 
-[!["Previews"](docs/previews.gif)](https://ko-fi.com/lowlevel1989)
+[!["Previews"](docs/preview2.gif)](https://ko-fi.com/lowlevel1989)
 
 ## Technical Function Breakdown
 
